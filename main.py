@@ -88,7 +88,10 @@ def main() -> None:
         iou=config.YOLO_IOU_THRESHOLD,
         max_det=config.YOLO_MAX_DETECTIONS,
     )
-    detections = yolo.predict(image)
+    import os
+    prefix = timestamp_filename("scene", "")[:-1]
+    yolo_plot_path = os.path.join(args.output_dir, f"{prefix}_yolo_only.jpg")
+    detections = yolo.predict(image, save_plot_path=yolo_plot_path)
 
     if not detections:
         logger.warning("No objects detected — the scene appears empty.")
@@ -176,7 +179,7 @@ def main() -> None:
     logger.info("─" * 40)
     logger.info("Generating visualizations…")
     annotated = draw_results(image, fused_objects, dangers, positions)
-    prefix = timestamp_filename("scene", "")[:-1]  # strip trailing dot
+    # prefix is already defined earlier
     output_paths = save_outputs(
         original=image,
         annotated=annotated,
@@ -184,6 +187,8 @@ def main() -> None:
         output_dir=args.output_dir,
         prefix=prefix,
     )
+
+    output_paths["yolo_only"] = yolo_plot_path
 
     # Optionally save JSON
     if args.save_json:

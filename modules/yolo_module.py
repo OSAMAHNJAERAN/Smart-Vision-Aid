@@ -71,13 +71,15 @@ class YOLOSegmenter:
         self.max_det = max_det
         logger.info("YOLO model loaded successfully")
 
-    def predict(self, image: np.ndarray) -> List[DetectedObject]:
+    def predict(self, image: np.ndarray, save_plot_path: str | None = None) -> List[DetectedObject]:
         """Run segmentation on a BGR image and return structured detections.
 
         Parameters
         ----------
         image : np.ndarray
             BGR image, shape ``(H, W, 3)``, dtype ``uint8``.
+        save_plot_path : str, optional
+            If provided, saves the native YOLO visualization plot to this path.
 
         Returns
         -------
@@ -94,6 +96,10 @@ class YOLOSegmenter:
             max_det=self.max_det,
             verbose=False,
         )
+
+        if save_plot_path and results:
+            import cv2
+            cv2.imwrite(save_plot_path, results[0].plot())
 
         detections: list[DetectedObject] = []
 
