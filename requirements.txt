@@ -1,0 +1,29 @@
+# Smart Vision Aid — Python Dependencies
+# Install with:  pip install -r requirements.txt
+
+# ── Deep Learning ──────────────────────────────────────────────────
+torch>=2.1.0
+torchvision>=0.16.0
+
+# ── Object Detection & Segmentation ───────────────────────────────
+ultralytics>=8.3.0
+
+# ── Depth Estimation ──────────────────────────────────────────────
+transformers>=4.45.0
+
+# ── Image Processing ──────────────────────────────────────────────
+opencv-python>=4.8.0
+numpy>=1.24.0
+Pillow>=10.0.0
+
+# ── Web API ───────────────────────────────────────────────────────
+fastapi>=0.104.0
+uvicorn>=0.24.0
+python-multipart>=0.0.6
+
+# ── LLM Integration ──────────────────────────────────────────────
+openai>=1.10.0
+
+# ── Utilities ─────────────────────────────────────────────────────
+python-dotenv>=1.0.0
+requests>=2.31.0

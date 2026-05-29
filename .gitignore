@@ -1,0 +1,45 @@
+# ============================================
+# Smart Vision Aid — .gitignore
+# ============================================
+
+# Virtual environment
+venv/
+.venv/
+env/
+
+# Environment secrets
+.env
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+*.egg-info/
+dist/
+build/
+
+# Model weights (downloaded at runtime)
+*.pt
+*.pth
+*.onnx
+*.engine
+
+# Output images
+outputs/
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Jupyter
+.ipynb_checkpoints/
+
+# Huggingface cache (large)
+.cache/
