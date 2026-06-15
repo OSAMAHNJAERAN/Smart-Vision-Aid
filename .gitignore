@@ -39,3 +39,10 @@ yarn-error.*
 # generated native folders
 /ios
 /android
+
+# build outputs and test screenshots
+/dist-android*
+/dist-ios*
+/test-screenshots/
+/test-artifacts/
+/*.png

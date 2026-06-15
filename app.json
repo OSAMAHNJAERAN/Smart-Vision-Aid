@@ -1,25 +1,60 @@
 {
   "expo": {
-    "name": "smart-vision-aid-mobile",
+    "name": "Smart Vision Aid",
     "slug": "smart-vision-aid-mobile",
     "version": "1.0.0",
+    "scheme": "smartvisionaid",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "light",
     "ios": {
-      "supportsTablet": true
+      "supportsTablet": true,
+      "bundleIdentifier": "com.teamninja.smartvisionaid",
+      "infoPlist": {
+        "NSCameraUsageDescription": "Smart Vision Aid uses the camera for simulated and future on-device hazard and object detection.",
+        "NSLocationWhenInUseUsageDescription": "Smart Vision Aid uses location for simulated and future walking navigation.",
+        "NSMicrophoneUsageDescription": "Smart Vision Aid uses the microphone for future Hey Vision voice commands."
+      }
     },
     "android": {
+      "package": "com.teamninja.smartvisionaid",
+      "permissions": [
+        "CAMERA",
+        "ACCESS_COARSE_LOCATION",
+        "ACCESS_FINE_LOCATION",
+        "RECORD_AUDIO"
+      ],
       "adaptiveIcon": {
-        "backgroundColor": "#E6F4FE",
-        "foregroundImage": "./assets/android-icon-foreground.png",
-        "backgroundImage": "./assets/android-icon-background.png",
-        "monochromeImage": "./assets/android-icon-monochrome.png"
+        "backgroundColor": "#FFFFFF",
+        "foregroundImage": "./assets/logo.png"
       },
       "predictiveBackGestureEnabled": false
     },
-    "web": {
-      "favicon": "./assets/favicon.png"
-    }
+    "plugins": [
+      "expo-secure-store",
+      [
+        "expo-camera",
+        {
+          "cameraPermission": "Allow Smart Vision Aid to use the camera for simulated and future on-device hazard detection."
+        }
+      ],
+      [
+        "expo-audio",
+        {
+          "microphonePermission": "Allow Smart Vision Aid to use the microphone for future Hey Vision voice commands."
+        }
+      ],
+      "expo-font",
+      "expo-asset",
+      [
+        "expo-splash-screen",
+        {
+          "backgroundColor": "#FFF7EA",
+          "image": "./assets/logo.png",
+          "imageWidth": 170,
+          "resizeMode": "contain"
+        }
+      ]
+    ]
   }
 }
