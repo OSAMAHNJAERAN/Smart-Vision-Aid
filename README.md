@@ -1,11 +1,14 @@
-# Smart Vision Aid Mobile
+# 🦯 Smart Vision Aid (Full System)
 
-Smart Vision Aid is a real **Expo React Native mobile application prototype** for Android and iOS. It is not a website and does not use Vite, React DOM, HTML pages, or CSS as its product implementation.
+This repository contains both the **Frontend** (Expo React Native mobile application) and the **Backend** (Python FastAPI with AI models) for the Smart Vision Aid project.
 
-The app follows the supplied mobile UI reference, project briefs, Huawei ICT Competition proposal, logo, hero illustration, and architecture diagrams. All AI, map, earphone, and safety results are clearly identified as mock or simulation data until trained models are integrated and validated.
+---
 
-## Stack
+## 📱 Frontend (Mobile App)
 
+Smart Vision Aid is a real **Expo React Native mobile application prototype** for Android and iOS. 
+
+### Stack
 - Expo SDK 56
 - React Native + TypeScript
 - React Navigation native stack and bottom tabs
@@ -14,110 +17,46 @@ The app follows the supplied mobile UI reference, project briefs, Huawei ICT Com
 - AsyncStorage for persistent settings and onboarding
 - Expo Camera, Location, and Audio permission APIs
 - Expo Speech for text-to-speech feedback
-- Expo Linear Gradient and Expo Vector Icons
 
-## Run
-
+### Run
 ```powershell
-cd "C:\Semester7\Huawai\Smart Vision Aid App\smart-vision-aid-mobile"
 npm install
 npm run start
 ```
-
 Use the Expo terminal controls to open Expo Go or a configured emulator.
 
-### Android emulator
+### Authentication
+Email/password and **Continue with Google** are clean mock flows. Sessions are stored with Expo SecureStore.
 
-1. Install Android Studio and create an Android Virtual Device.
-2. Start the emulator.
-3. Run:
+### Mock AI Integration
+Mock functions are in `src/services/aiMockService.ts`. Speech is isolated in `src/services/speechService.ts`.
 
-```powershell
-npm run android
-```
+---
 
-### iOS simulator
+## 🧠 Backend (AI & FastAPI)
 
-The iOS Simulator requires macOS and Xcode:
+**AI-Powered Blind Assistance System** — Scene understanding from a single image using deep learning and LLM reasoning.
 
-```bash
-npm run ios
-```
+The system analyses a photograph and generates natural-language navigation guidance for visually impaired users by combining **object detection**, **depth estimation**, **danger assessment**, and **Groq LLM reasoning**.
 
-On Windows, use Expo Go on a physical iPhone for development testing, or build through EAS.
+### Quick Start
+**Prerequisites:** Python 3.11+, pip, NVIDIA GPU + CUDA (recommended), Groq API key.
 
-## Checks
+1. **Setup Virtual Environment:**
+   ```batch
+   setup_venv.bat
+   ```
+2. **Configure Environment:**
+   Copy `.env.example` to `.env` and set your `GROQ_API_KEY`.
+3. **Run on an Image:**
+   ```bash
+   python main.py --source test_images/street.jpg
+   ```
+4. **Start FastAPI Server:**
+   ```bash
+   uvicorn server:app --host 0.0.0.0 --port 8000
+   ```
+   Interactive docs: `http://localhost:8000/docs`
 
-```powershell
-npm test
-npm run typecheck
-npm run doctor
-npm run export:android -- --output-dir dist-android
-npx expo export --platform ios --output-dir dist-ios
-```
-
-## Project Structure
-
-```text
-src/
-  components/   reusable native controls, tab bar, permissions, voice modal
-  constants/    colors, spacing, typography, proposal/team mock data
-  context/      protected session, onboarding, settings, toast, voice state
-  navigation/   auth stack, protected app stack, bottom tabs
-  screens/      all 14 required mobile screens
-  services/     auth, storage, permissions, speech, mock AI
-  types/        navigation and app types
-  utils/        form validation
-assets/         supplied logo, illustration, proposal diagrams, sample scenes
-tests/          authentication validation tests
-```
-
-## Authentication
-
-Email/password and **Continue with Google** are clean mock flows. Sessions are stored with Expo SecureStore. Replace `src/services/authService.ts` with Firebase Auth, Supabase Auth, or Google OAuth when credentials are available.
-
-Copy `.env.example` to `.env` and set platform-specific public client IDs. Never put client secrets or private API keys in the app.
-
-Huawei ID is not used. Huawei appears only as the planned technology ecosystem:
-
-`Powered by Huawei MindSpore | CANN | ModelArts`
-
-## Mock AI Integration
-
-Mock functions are in `src/services/aiMockService.ts`:
-
-- `detectHazards()`
-- `recognizeObject()`
-- `describeScene()`
-- `startNavigation()`
-- `processCameraFrame()`
-
-Speech is isolated in `src/services/speechService.ts`.
-
-To integrate trained models later:
-
-1. Keep screen-facing return types stable.
-2. Replace mock service bodies with a native module, API adapter, or MindSpore Lite bridge.
-3. Run inference off the UI thread.
-4. Add model lifecycle, telemetry consent, offline behavior, and safety monitoring.
-5. Do not remove simulation disclaimers until formal safety validation is complete.
-
-## Permissions
-
-`src/services/permissionService.ts` uses Expo APIs for:
-
-- Camera
-- Foreground location
-- Microphone recording
-
-Every flow includes requesting, granted, denied, friendly explanation, and simulation fallback states. Permission copy is also configured in `app.json`.
-
-## Current Limitations
-
-- AI detection, recognition, segmentation, maps, Bluetooth status, and Google login are simulated.
-- No trained MindSpore Lite model or CANN native bridge is included yet.
-- No production backend, emergency-contact service, or analytics pipeline is connected.
-- A device/emulator accessibility pass is still required before any field testing.
-- This prototype must not be used as a real-life safety device.
-
-See [TEST_REPORT.md](./TEST_REPORT.md) for verified results.
+### Output
+Generates scene summary JSON and annotated images in the `outputs/` directory.

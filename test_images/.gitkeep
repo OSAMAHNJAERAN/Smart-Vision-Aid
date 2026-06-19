@@ -1,0 +1,5 @@
+# Place your test images in this directory.
+# Supported formats: JPEG, PNG, BMP, TIFF, WebP
+#
+# Example usage:
+#   python main.py --source test_images/street.jpg

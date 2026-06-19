@@ -1,5 +1,8 @@
-# Learn more https://docs.github.com/en/get-started/getting-started-with-git/ignoring-files
+# ============================================
+# Smart Vision Aid — .gitignore (Combined)
+# ============================================
 
+# --- Frontend (Expo/React Native) ---
 # dependencies
 node_modules/
 
@@ -26,10 +29,6 @@ npm-debug.*
 yarn-debug.*
 yarn-error.*
 
-# macOS
-.DS_Store
-*.pem
-
 # local env files
 .env*.local
 
@@ -46,3 +45,46 @@ yarn-error.*
 /test-screenshots/
 /test-artifacts/
 /*.png
+
+# --- Backend (Python) ---
+# Virtual environment
+venv/
+.venv/
+env/
+
+# Environment secrets
+.env
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+*.egg-info/
+build/
+
+# Model weights (downloaded at runtime)
+*.pt
+*.pth
+*.onnx
+*.engine
+
+# Output images
+outputs/
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# OS
+.DS_Store
+Thumbs.db
+*.pem
+
+# Jupyter
+.ipynb_checkpoints/
+
+# Huggingface cache (large)
+.cache/
