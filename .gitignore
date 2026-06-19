@@ -1,25 +1,24 @@
 # ============================================
-# Smart Vision Aid — .gitignore (Combined)
+# Smart Vision Aid — .gitignore (Monorepo)
 # ============================================
 
 # --- Frontend (Expo/React Native) ---
-# dependencies
-node_modules/
-
-# Expo
-.expo/
-dist/
-web-build/
-expo-env.d.ts
+frontend/node_modules/
+frontend/.expo/
+frontend/dist/
+frontend/web-build/
+frontend/expo-env.d.ts
+frontend/.env
+frontend/.env*.local
 
 # Native
-.kotlin/
 *.orig.*
 *.jks
 *.p8
 *.p12
 *.key
 *.mobileprovision
+.kotlin/
 
 # Metro
 .metro-health-check*
@@ -29,31 +28,24 @@ npm-debug.*
 yarn-debug.*
 yarn-error.*
 
-# local env files
-.env*.local
-
 # typescript
 *.tsbuildinfo
 
 # generated native folders
-/ios
-/android
+frontend/ios/
+frontend/android/
 
 # build outputs and test screenshots
-/dist-android*
-/dist-ios*
-/test-screenshots/
-/test-artifacts/
-/*.png
+frontend/dist-android*
+frontend/dist-ios*
+frontend/test-screenshots/
+frontend/test-artifacts/
 
 # --- Backend (Python) ---
-# Virtual environment
-venv/
-.venv/
-env/
-
-# Environment secrets
-.env
+backend/venv/
+backend/.venv/
+backend/env/
+backend/.env
 
 # Python
 __pycache__/
@@ -70,8 +62,9 @@ build/
 *.engine
 
 # Output images
-outputs/
+backend/outputs/
 
+# --- Shared ---
 # IDE
 .vscode/
 .idea/

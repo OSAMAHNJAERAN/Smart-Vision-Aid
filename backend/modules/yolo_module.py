@@ -98,7 +98,6 @@ class YOLOSegmenter:
         )
 
         if save_plot_path and results:
-            import cv2
             cv2.imwrite(save_plot_path, results[0].plot())
 
         detections: list[DetectedObject] = []

@@ -24,6 +24,7 @@ from typing import Optional
 import cv2
 import numpy as np
 from fastapi import FastAPI, File, HTTPException, UploadFile
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
@@ -45,6 +46,15 @@ app = FastAPI(
     title="Smart Vision Aid API",
     description="AI-powered blind-assistance scene analysis",
     version="1.0.0",
+)
+
+# ── CORS — allow the Expo mobile app to reach this API ────────────────
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
 )
 
 # ── Lazy-loaded singletons (initialised on first request) ─────────────
