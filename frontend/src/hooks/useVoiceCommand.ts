@@ -15,6 +15,10 @@ const MAX_LISTEN_MS = 8000;
 
 export function useVoiceCommand(
   onTranscript: (transcript: string) => void | Promise<void>,
+  options?: {
+    /** Called instead of the default apology when nothing was heard. */
+    onMiss?: () => void;
+  },
 ) {
   const recorder = useAudioRecorder(RecordingPresets.HIGH_QUALITY);
   const [state, setState] = useState<VoiceCommandState>('idle');
@@ -22,6 +26,8 @@ export function useVoiceCommand(
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const handler = useRef(onTranscript);
   handler.current = onTranscript;
+  const missHandler = useRef(options?.onMiss);
+  missHandler.current = options?.onMiss;
 
   useEffect(() => {
     stateRef.current = state;
@@ -40,7 +46,8 @@ export function useVoiceCommand(
       if (!uri) throw new Error('No recording produced');
       const transcript = await transcribeAudio(uri);
       if (!transcript) {
-        speakText('Sorry, I did not catch that. Please try again.');
+        if (missHandler.current) missHandler.current();
+        else speakText('Sorry, I did not catch that. Please try again.');
         return;
       }
       await handler.current(transcript);

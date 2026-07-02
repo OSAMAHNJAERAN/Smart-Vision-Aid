@@ -297,14 +297,33 @@ export function NavigationScreen({ navigation, route: navParams }: any) {
     }
   };
 
-  const voice = useVoiceCommand(async (transcript) => {
-    const spoken = extractDestination(transcript);
-    if (!spoken) {
-      speakText('Sorry, I did not catch a destination. Please try again.');
+  const voiceRetried = useRef(false);
+
+  const voice = useVoiceCommand(
+    async (transcript) => {
+      const spoken = extractDestination(transcript);
+      if (!spoken) {
+        askAgain();
+        return;
+      }
+      voiceRetried.current = false;
+      await voiceSearchAndGo(spoken);
+    },
+    { onMiss: () => askAgain() },
+  );
+
+  // Heard silence or no destination — a companion asks once more, then
+  // points to the alternatives instead of looping forever.
+  function askAgain() {
+    if (voiceRetried.current) {
+      speakText(
+        'You can type the destination, or tap the microphone next to the search box to try again.',
+      );
       return;
     }
-    await voiceSearchAndGo(spoken);
-  });
+    voiceRetried.current = true;
+    setTimeout(() => voice.listen('Sorry, I did not catch that. Where do you want to go?'), 300);
+  }
 
   useEffect(() => {
     voiceActive.current = voice.state !== 'idle';
@@ -384,29 +403,6 @@ export function NavigationScreen({ navigation, route: navParams }: any) {
       ) : (
         // ── Destination search ────────────────────────────────────────
         <View>
-          <TouchableOpacity
-            style={[styles.micButton, voice.state === 'listening' && styles.micListening]}
-            onPress={handleMicTap}
-            disabled={voice.state === 'processing'}
-            accessibilityLabel={
-              voice.state === 'listening'
-                ? 'Listening. Tap when you finish speaking.'
-                : 'Tap and say where you want to go'
-            }
-          >
-            {voice.state === 'processing' ? (
-              <ActivityIndicator size="small" color={colors.white} />
-            ) : (
-              <Ionicons name={voice.state === 'listening' ? 'mic' : 'mic-outline'} size={26} color={colors.white} />
-            )}
-            <Text style={styles.micLabel}>
-              {voice.state === 'listening'
-                ? 'Listening… tap when done'
-                : voice.state === 'processing'
-                  ? 'Understanding…'
-                  : 'Tap and say where to go'}
-            </Text>
-          </TouchableOpacity>
           <View style={styles.searchRow}>
             <Ionicons name="search" size={18} color={colors.muted} />
             <TextInput
@@ -419,6 +415,26 @@ export function NavigationScreen({ navigation, route: navParams }: any) {
               returnKeyType="search"
               accessibilityLabel="Destination search"
             />
+            <TouchableOpacity
+              style={[styles.micSmall, voice.state === 'listening' && styles.micSmallListening]}
+              onPress={handleMicTap}
+              disabled={voice.state === 'processing'}
+              accessibilityLabel={
+                voice.state === 'listening'
+                  ? 'Listening. Tap when you finish speaking.'
+                  : 'Speak your destination'
+              }
+            >
+              {voice.state === 'processing' ? (
+                <ActivityIndicator size="small" color={colors.primary} />
+              ) : (
+                <Ionicons
+                  name={voice.state === 'listening' ? 'mic' : 'mic-outline'}
+                  size={19}
+                  color={voice.state === 'listening' ? colors.white : colors.primary}
+                />
+              )}
+            </TouchableOpacity>
             <TouchableOpacity
               style={styles.searchButton}
               onPress={runSearch}
@@ -569,9 +585,8 @@ const styles = StyleSheet.create({
   directionCopy: { flex: 1 },
   directionMeta: { color: 'rgba(255,255,255,0.82)', fontSize: 10, fontWeight: '700' },
   directionTitle: { color: colors.white, fontSize: 18, fontWeight: '700', marginVertical: 2 },
-  micButton: { minHeight: 60, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 10, borderRadius: radius.md, backgroundColor: colors.primary, marginBottom: 10 },
-  micListening: { backgroundColor: colors.danger },
-  micLabel: { color: colors.white, fontSize: 15, fontWeight: '700' },
+  micSmall: { width: 38, height: 38, borderRadius: radius.sm, alignItems: 'center', justifyContent: 'center', borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface },
+  micSmallListening: { backgroundColor: colors.danger, borderColor: colors.danger },
   searchRow: { flexDirection: 'row', alignItems: 'center', gap: 8, borderRadius: radius.md, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface, paddingLeft: 12, paddingRight: 6, height: 50 },
   searchInput: { flex: 1, color: colors.text, fontSize: 14 },
   searchButton: { width: 38, height: 38, borderRadius: radius.sm, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.primary },
