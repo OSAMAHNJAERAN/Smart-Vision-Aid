@@ -68,3 +68,37 @@ export function extractDestination(transcript: string): string {
   if (text.startsWith('the ')) text = text.slice(4);
   return text.trim();
 }
+
+// ── App-wide voice intents ────────────────────────────────────────────
+
+export type VoiceIntent =
+  | { kind: 'navigate'; destination?: string }
+  | { kind: 'hazard' }
+  | { kind: 'scene' }
+  | { kind: 'object' }
+  | { kind: 'history' }
+  | { kind: 'unknown'; text: string };
+
+/**
+ * Understand what the user asked for, in English or Malay:
+ * "take me to the pharmacy" → navigate to "pharmacy"
+ * "detect hazards" → hazard detection, "describe the scene" → scene…
+ */
+export function parseIntent(transcript: string): VoiceIntent {
+  const text = transcript.toLowerCase().replace(/[.,!?]/g, ' ').replace(/\s+/g, ' ').trim();
+  const contains = (words: string[]) => words.some((w) => text.includes(w));
+
+  // A destination phrase wins: "go to the coffee shop"
+  if (COMMAND_PREFIXES.some((p) => text.includes(p))) {
+    const destination = extractDestination(text);
+    if (destination.length > 1) return { kind: 'navigate', destination };
+  }
+
+  if (contains(['hazard', 'detect', 'detection', 'scan', 'bahaya'])) return { kind: 'hazard' };
+  if (contains(['describe', 'scene', 'around me', 'sekeliling'])) return { kind: 'scene' };
+  if (contains(['recognize', 'recognise', 'object', 'identify', 'objek'])) return { kind: 'object' };
+  if (contains(['history', 'sejarah'])) return { kind: 'history' };
+  if (contains(['navigation', 'navigate', 'directions', 'route', 'jalan'])) return { kind: 'navigate' };
+
+  return { kind: 'unknown', text };
+}

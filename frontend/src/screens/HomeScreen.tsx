@@ -1,5 +1,6 @@
 import { Ionicons } from '@expo/vector-icons';
 import { useNavigation } from '@react-navigation/native';
+import { useEffect } from 'react';
 import { ImageBackground, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { FeatureCard } from '../components/FeatureCard';
 import { Screen } from '../components/Screen';
@@ -7,11 +8,75 @@ import { StatusChip } from '../components/StatusChip';
 import { colors } from '../constants/colors';
 import { radius } from '../constants/spacing';
 import { useApp } from '../context/AppContext';
+import { useVoiceCommand } from '../hooks/useVoiceCommand';
+import { speakText } from '../services/speechService';
+import { hasVoiceSupport, parseIntent } from '../services/voiceService';
+
+// Greet out loud only once per app session, not on every visit to Home
+let greetedThisSession = false;
 
 export function HomeScreen() {
   const navigation = useNavigation<any>();
-  const { session, openVoice } = useApp();
+  const { session } = useApp();
   const name = session?.name || 'Alex';
+
+  const voice = useVoiceCommand(async (transcript) => {
+    const intent = parseIntent(transcript);
+    switch (intent.kind) {
+      case 'navigate':
+        speakText('Okay, navigation.');
+        navigation.navigate(
+          'NavigationGuidance',
+          intent.destination ? { voiceQuery: intent.destination } : undefined,
+        );
+        break;
+      case 'hazard':
+        speakText('Okay, hazard detection.');
+        navigation.navigate('HazardDetection');
+        break;
+      case 'scene':
+        speakText('Okay, scene description.');
+        navigation.navigate('SceneDescription');
+        break;
+      case 'object':
+        speakText('Okay, recognize object.');
+        navigation.navigate('RecognizeObject');
+        break;
+      case 'history':
+        speakText('Okay, history.');
+        navigation.navigate('HistoryTab');
+        break;
+      default:
+        speakText(
+          'Sorry, I did not understand. You can say: navigation, detect hazards, describe scene, or recognize object.',
+        );
+    }
+  });
+
+  useEffect(() => {
+    if (greetedThisSession) return;
+    greetedThisSession = true;
+    if (hasVoiceSupport()) {
+      voice.listen(
+        `Hello ${name}. What do you need? You can say: navigation, detect hazards, ` +
+          'describe scene, or recognize object. Or say a destination, like: take me to the coffee shop.',
+      );
+    } else {
+      speakText(`Hello ${name}. Welcome to Smart Vision Aid.`);
+    }
+  }, []);
+
+  const voiceChip =
+    voice.state === 'listening'
+      ? { label: 'Listening…', tone: 'green' as const }
+      : voice.state === 'processing'
+        ? { label: 'Thinking…', tone: 'blue' as const }
+        : { label: 'Voice ready', tone: 'blue' as const };
+
+  const handleVoicePress = () => {
+    if (voice.state === 'listening') voice.finishListening();
+    else if (voice.state === 'idle') voice.listen('I am listening.');
+  };
   const activities = [
     ['location', 'Destination Home', '2:30 PM', colors.primary],
     ['warning', 'Staircase ahead', '2:28 PM', colors.warning],
@@ -25,7 +90,7 @@ export function HomeScreen() {
           <View style={styles.avatar}><Text>{name.charAt(0)}</Text></View>
           <View><Text style={styles.greeting}>Good afternoon</Text><Text style={styles.name}>Hey, {name}!</Text></View>
         </View>
-        <TouchableOpacity onPress={openVoice} accessibilityLabel="Open listening mode"><StatusChip label="Listening" /></TouchableOpacity>
+        <TouchableOpacity onPress={handleVoicePress} accessibilityLabel="Talk to the assistant"><StatusChip label={voiceChip.label} tone={voiceChip.tone} /></TouchableOpacity>
       </View>
 
       <ImageBackground source={require('../../assets/hero.png')} imageStyle={styles.todayImage} style={styles.today}>
@@ -35,7 +100,7 @@ export function HomeScreen() {
 
       <View style={styles.sectionHeader}>
         <View><Text style={styles.kicker}>Explore</Text><Text style={styles.sectionTitle}>Quick Actions</Text></View>
-        <TouchableOpacity style={styles.voiceFirstButton} onPress={openVoice} accessibilityLabel="Open voice assistant">
+        <TouchableOpacity style={styles.voiceFirstButton} onPress={handleVoicePress} accessibilityLabel="Talk to the assistant">
           <Text style={styles.voiceFirst}>Voice first</Text>
           <Ionicons name="mic" size={16} color={colors.primary} />
         </TouchableOpacity>

@@ -1,5 +1,4 @@
 import { Ionicons } from '@expo/vector-icons';
-import { AudioModule, RecordingPresets, useAudioRecorder } from 'expo-audio';
 import { useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
@@ -28,9 +27,10 @@ import {
   searchPlaces,
   WalkingRoute,
 } from '../services/routingService';
-import { speakText, speakTextThen } from '../services/speechService';
+import { useVoiceCommand } from '../hooks/useVoiceCommand';
+import { speakText } from '../services/speechService';
 import { loadFavorites, saveFavorites } from '../services/storageService';
-import { extractDestination, hasVoiceSupport, transcribeAudio } from '../services/voiceService';
+import { extractDestination, hasVoiceSupport } from '../services/voiceService';
 
 const WALKING_SPEED_MPS = 1.35;
 const STEP_ADVANCE_METERS = 18;
@@ -80,7 +80,7 @@ function instructionIcon(instruction: string): keyof typeof Ionicons.glyphMap {
   return 'arrow-up';
 }
 
-export function NavigationScreen({ navigation }: any) {
+export function NavigationScreen({ navigation, route: navParams }: any) {
   const { showToast, settings } = useApp();
   const [permissionVisible, setPermissionVisible] = useState(true);
   const [denied, setDenied] = useState(false);
@@ -96,9 +96,9 @@ export function NavigationScreen({ navigation }: any) {
   const [route, setRoute] = useState<WalkingRoute | null>(null);
   const [stepIndex, setStepIndex] = useState(0);
 
-  const [voiceState, setVoiceState] = useState<'idle' | 'listening' | 'processing'>('idle');
-  const recorder = useAudioRecorder(RecordingPresets.HIGH_QUALITY);
-  const voiceTimeout = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // Destination spoken on the Home screen ("take me to the coffee shop")
+  const pendingVoiceQuery = useRef<string | null>(navParams?.params?.voiceQuery ?? null);
+  const voiceActive = useRef(false);
 
   const stopWatch = useRef<(() => void) | null>(null);
   const announcedGps = useRef(false);
@@ -119,7 +119,10 @@ export function NavigationScreen({ navigation }: any) {
       setFix(next);
       if (!announcedGps.current) {
         announcedGps.current = true;
-        speakText('GPS signal locked. Live map is active.');
+        // Stay quiet if a voice conversation is happening right now
+        if (!voiceActive.current && !pendingVoiceQuery.current) {
+          speakText('GPS signal locked. Live map is active.');
+        }
       }
     });
   };
@@ -268,82 +271,57 @@ export function NavigationScreen({ navigation }: any) {
     speakText(`${shortName} saved to your places.`);
   };
 
-  // ── Voice command: "I wanna go to the coffee shop" ────────────────
-  const startVoice = async () => {
-    if (!hasVoiceSupport()) {
-      showToast('Voice input needs a free Groq key in frontend/.env');
-      speakText(
-        'Voice input is not set up yet. It needs a free Groq API key. You can still type your destination.',
-      );
+  // ── Voice: "I wanna go to the coffee shop" → route starts itself ──
+  const voiceSearchAndGo = async (spoken: string) => {
+    if (!fix) {
+      // GPS not locked yet — remember the wish and act when it arrives
+      pendingVoiceQuery.current = spoken;
+      speakText(`Okay, ${spoken}. Getting your GPS position first.`);
       return;
     }
-    const permission = await AudioModule.requestRecordingPermissionsAsync();
-    if (!permission.granted) {
-      showToast('Microphone denied — type your destination instead');
-      speakText('Microphone access was denied. Please type your destination.');
-      return;
-    }
-    speakTextThen('Listening. Where do you want to go?', async () => {
-      try {
-        await recorder.prepareToRecordAsync();
-        recorder.record();
-        setVoiceState('listening');
-        vibrate([0, 150]);
-        // Safety net: stop by itself if the user forgets to tap again
-        voiceTimeout.current = setTimeout(() => stopVoice(), 8000);
-      } catch {
-        setVoiceState('idle');
-        showToast('Could not start the microphone');
-      }
-    });
-  };
-
-  const stopVoice = async () => {
-    if (voiceTimeout.current) {
-      clearTimeout(voiceTimeout.current);
-      voiceTimeout.current = null;
-    }
-    setVoiceState('processing');
+    speakText(`Looking for ${spoken}.`);
     try {
-      await recorder.stop();
-      const uri = recorder.uri;
-      if (!uri) throw new Error('No recording');
-
-      const transcript = await transcribeAudio(uri);
-      const spoken = extractDestination(transcript);
-      if (!spoken) {
-        speakText('Sorry, I did not catch that. Please try again.');
-        return;
-      }
-
-      speakText(`Looking for ${spoken}.`);
-      const places = await searchPlaces(spoken, fix ?? undefined);
+      const places = await searchPlaces(spoken, fix);
       if (!places.length) {
         speakText(`Sorry, I could not find ${spoken} nearby. Please try again.`);
         return;
       }
-
-      // Nearest match first — start guiding immediately
       const nearest = places[0];
       const shortName = nearest.name.split(',')[0];
-      if (fix) {
-        const away = distanceBetween(fix.latitude, fix.longitude, nearest.latitude, nearest.longitude);
-        speakText(`Found ${shortName}, ${spokenDistance(away)} away. Starting navigation.`);
-      } else {
-        speakText(`Found ${shortName}. Starting navigation.`);
-      }
+      const away = distanceBetween(fix.latitude, fix.longitude, nearest.latitude, nearest.longitude);
+      speakText(`Found ${shortName}, ${spokenDistance(away)} away. Starting navigation.`);
       await startRoute(nearest);
     } catch {
-      speakText('Sorry, something went wrong with voice input. Please try again or type your destination.');
-      showToast('Voice input failed — check your connection');
-    } finally {
-      setVoiceState('idle');
+      speakText('Sorry, the search failed. Please try again.');
+      showToast('Voice search failed — check your connection');
     }
   };
 
+  const voice = useVoiceCommand(async (transcript) => {
+    const spoken = extractDestination(transcript);
+    if (!spoken) {
+      speakText('Sorry, I did not catch a destination. Please try again.');
+      return;
+    }
+    await voiceSearchAndGo(spoken);
+  });
+
+  useEffect(() => {
+    voiceActive.current = voice.state !== 'idle';
+  }, [voice.state]);
+
+  // Act on a destination that was waiting for the GPS lock
+  useEffect(() => {
+    if (fix && pendingVoiceQuery.current) {
+      const spoken = pendingVoiceQuery.current;
+      pendingVoiceQuery.current = null;
+      voiceSearchAndGo(spoken);
+    }
+  }, [fix]);
+
   const handleMicTap = () => {
-    if (voiceState === 'listening') stopVoice();
-    else if (voiceState === 'idle') startVoice();
+    if (voice.state === 'listening') voice.finishListening();
+    else if (voice.state === 'idle') voice.listen('Where do you want to go?');
   };
 
   // ── Status chip ───────────────────────────────────────────────────
@@ -407,24 +385,24 @@ export function NavigationScreen({ navigation }: any) {
         // ── Destination search ────────────────────────────────────────
         <View>
           <TouchableOpacity
-            style={[styles.micButton, voiceState === 'listening' && styles.micListening]}
+            style={[styles.micButton, voice.state === 'listening' && styles.micListening]}
             onPress={handleMicTap}
-            disabled={voiceState === 'processing'}
+            disabled={voice.state === 'processing'}
             accessibilityLabel={
-              voiceState === 'listening'
+              voice.state === 'listening'
                 ? 'Listening. Tap when you finish speaking.'
                 : 'Tap and say where you want to go'
             }
           >
-            {voiceState === 'processing' ? (
+            {voice.state === 'processing' ? (
               <ActivityIndicator size="small" color={colors.white} />
             ) : (
-              <Ionicons name={voiceState === 'listening' ? 'mic' : 'mic-outline'} size={26} color={colors.white} />
+              <Ionicons name={voice.state === 'listening' ? 'mic' : 'mic-outline'} size={26} color={colors.white} />
             )}
             <Text style={styles.micLabel}>
-              {voiceState === 'listening'
+              {voice.state === 'listening'
                 ? 'Listening… tap when done'
-                : voiceState === 'processing'
+                : voice.state === 'processing'
                   ? 'Understanding…'
                   : 'Tap and say where to go'}
             </Text>
@@ -570,7 +548,13 @@ export function NavigationScreen({ navigation }: any) {
           setPermissionVisible(false);
           setDenied(!granted);
           showToast(granted ? 'Location permission granted' : 'Location denied — simulated map active');
-          if (granted) startTracking();
+          if (granted) {
+            startTracking();
+            // The assistant asks by itself — no button needed
+            if (!pendingVoiceQuery.current && hasVoiceSupport()) {
+              voice.listen('Where do you want to go?');
+            }
+          }
         }}
       />
     </Screen>
