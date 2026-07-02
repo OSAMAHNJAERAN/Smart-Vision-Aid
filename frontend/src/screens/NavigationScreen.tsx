@@ -6,6 +6,7 @@ import {
   Text,
   TextInput,
   TouchableOpacity,
+  Vibration,
   View,
 } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
@@ -27,10 +28,34 @@ import {
   WalkingRoute,
 } from '../services/routingService';
 import { speakText } from '../services/speechService';
+import { loadFavorites, saveFavorites } from '../services/storageService';
 
 const WALKING_SPEED_MPS = 1.35;
 const STEP_ADVANCE_METERS = 18;
 const ARRIVAL_METERS = 15;
+const PRE_TURN_WARNING_METERS = 60;
+const PROGRESS_INTERVAL_METERS = 200;
+const MAX_FAVORITES = 4;
+
+// Vibration patterns (milliseconds): pause, buzz, pause, buzz…
+const VIBRATE_LEFT = [0, 400];
+const VIBRATE_RIGHT = [0, 150, 120, 150];
+const VIBRATE_ARRIVAL = [0, 250, 150, 250, 150, 250];
+
+function vibrationFor(instruction: string): number[] {
+  const lower = instruction.toLowerCase();
+  if (lower.includes('arrived')) return VIBRATE_ARRIVAL;
+  if (lower.includes('right')) return VIBRATE_RIGHT;
+  if (lower.includes('left')) return VIBRATE_LEFT;
+  return [0, 200];
+}
+
+/** Distance phrased for speech, e.g. "50 meters" or "1.2 kilometers". */
+function spokenDistance(meters: number): string {
+  if (meters >= 950) return `${(meters / 1000).toFixed(1)} kilometers`;
+  if (meters >= 100) return `${Math.round(meters / 50) * 50} meters`;
+  return `${Math.max(10, Math.round(meters / 10) * 10)} meters`;
+}
 
 function formatDistance(meters: number): string {
   if (meters >= 1000) return `${(meters / 1000).toFixed(1)} km`;
@@ -54,7 +79,7 @@ function instructionIcon(instruction: string): keyof typeof Ionicons.glyphMap {
 }
 
 export function NavigationScreen({ navigation }: any) {
-  const { showToast } = useApp();
+  const { showToast, settings } = useApp();
   const [permissionVisible, setPermissionVisible] = useState(true);
   const [denied, setDenied] = useState(false);
   const [fix, setFix] = useState<GpsFix | null>(null);
@@ -63,6 +88,7 @@ export function NavigationScreen({ navigation }: any) {
   const [results, setResults] = useState<Place[]>([]);
   const [searching, setSearching] = useState(false);
   const [fetchingRoute, setFetchingRoute] = useState(false);
+  const [favorites, setFavorites] = useState<Place[]>([]);
 
   const [destination, setDestination] = useState<Place | null>(null);
   const [route, setRoute] = useState<WalkingRoute | null>(null);
@@ -71,6 +97,16 @@ export function NavigationScreen({ navigation }: any) {
   const stopWatch = useRef<(() => void) | null>(null);
   const announcedGps = useRef(false);
   const announcedArrival = useRef(false);
+  const warnedStepIndex = useRef(-1);
+  const lastProgressBoundary = useRef<number | null>(null);
+
+  useEffect(() => {
+    loadFavorites().then(setFavorites);
+  }, []);
+
+  const vibrate = (pattern: number[]) => {
+    if (settings.vibration) Vibration.vibrate(pattern);
+  };
 
   const startTracking = async () => {
     stopWatch.current = await watchPosition((next) => {
@@ -91,26 +127,48 @@ export function NavigationScreen({ navigation }: any) {
       ? distanceBetween(fix.latitude, fix.longitude, currentStep.latitude, currentStep.longitude)
       : null;
 
-  useEffect(() => {
-    if (!route || !fix || distanceToStep == null) return;
-    const isLastStep = stepIndex >= route.steps.length - 1;
-
-    if (!isLastStep && distanceToStep < STEP_ADVANCE_METERS) {
-      const next = route.steps[stepIndex + 1];
-      setStepIndex(stepIndex + 1);
-      speakText(next.instruction);
-    } else if (isLastStep && distanceToStep < ARRIVAL_METERS && !announcedArrival.current) {
-      announcedArrival.current = true;
-      speakText('You have arrived at your destination.');
-      showToast('Arrived at destination');
-    }
-  }, [fix, route, stepIndex, distanceToStep]);
-
   const remainingMeters =
     route && distanceToStep != null
       ? distanceToStep +
         route.steps.slice(stepIndex).reduce((sum, s) => sum + s.distanceMeters, 0)
       : null;
+
+  useEffect(() => {
+    if (!route || !fix || distanceToStep == null || !currentStep) return;
+    const isLastStep = stepIndex >= route.steps.length - 1;
+
+    if (!isLastStep && distanceToStep < STEP_ADVANCE_METERS) {
+      // Passed the maneuver — announce the next one and buzz its direction
+      const next = route.steps[stepIndex + 1];
+      setStepIndex(stepIndex + 1);
+      speakText(next.instruction);
+      vibrate(vibrationFor(next.instruction));
+    } else if (isLastStep && distanceToStep < ARRIVAL_METERS && !announcedArrival.current) {
+      announcedArrival.current = true;
+      speakText('You have arrived at your destination.');
+      vibrate(VIBRATE_ARRIVAL);
+      showToast('Arrived at destination');
+    } else if (
+      // Early warning while approaching the upcoming turn
+      !isLastStep &&
+      distanceToStep < PRE_TURN_WARNING_METERS &&
+      distanceToStep >= STEP_ADVANCE_METERS &&
+      warnedStepIndex.current !== stepIndex
+    ) {
+      warnedStepIndex.current = stepIndex;
+      speakText(`In ${spokenDistance(distanceToStep)}, ${currentStep.instruction}`);
+      vibrate(vibrationFor(currentStep.instruction));
+    } else if (remainingMeters != null && remainingMeters > 150) {
+      // Periodic reassurance: every ~200 m of progress
+      const boundary = Math.floor(remainingMeters / PROGRESS_INTERVAL_METERS);
+      if (lastProgressBoundary.current == null) {
+        lastProgressBoundary.current = boundary;
+      } else if (boundary < lastProgressBoundary.current) {
+        lastProgressBoundary.current = boundary;
+        speakText(`${spokenDistance(remainingMeters)} remaining.`);
+      }
+    }
+  }, [fix, route, stepIndex, distanceToStep, remainingMeters]);
 
   // ── Actions ───────────────────────────────────────────────────────
   const runSearch = async () => {
@@ -120,9 +178,30 @@ export function NavigationScreen({ navigation }: any) {
     try {
       const places = await searchPlaces(query.trim(), fix ?? undefined);
       setResults(places);
-      if (!places.length) showToast('No places found — try another name');
+      if (!places.length) {
+        showToast('No places found — try another name');
+        speakText('No places found. Try another name.');
+      } else {
+        // Read the choices aloud so no sight is needed to pick one
+        const spoken = places
+          .slice(0, 3)
+          .map((place, i) => {
+            const dist = fix
+              ? `, ${spokenDistance(
+                  distanceBetween(fix.latitude, fix.longitude, place.latitude, place.longitude),
+                )} away`
+              : '';
+            return `Number ${i + 1}: ${place.name.split(',')[0]}${dist}.`;
+          })
+          .join(' ');
+        speakText(
+          `Found ${places.length} ${places.length === 1 ? 'place' : 'places'}. ${spoken} ` +
+            'The list is below the search box, nearest first.',
+        );
+      }
     } catch {
       showToast('Search failed — check your connection');
+      speakText('Search failed. Please check your connection.');
     } finally {
       setSearching(false);
     }
@@ -141,6 +220,8 @@ export function NavigationScreen({ navigation }: any) {
       setRoute(walkingRoute);
       setStepIndex(0);
       announcedArrival.current = false;
+      warnedStepIndex.current = -1;
+      lastProgressBoundary.current = null;
       const minutes = Math.max(1, Math.round(walkingRoute.durationSeconds / 60));
       speakText(
         `Route found. ${formatDistance(walkingRoute.distanceMeters)}, about ${minutes} minutes. ` +
@@ -158,7 +239,27 @@ export function NavigationScreen({ navigation }: any) {
     setDestination(null);
     setStepIndex(0);
     announcedArrival.current = false;
+    warnedStepIndex.current = -1;
+    lastProgressBoundary.current = null;
     showToast('Navigation ended');
+  };
+
+  const isFavorite = (place: Place) =>
+    favorites.some(
+      (f) => f.latitude === place.latitude && f.longitude === place.longitude,
+    );
+
+  const saveFavorite = async (place: Place) => {
+    if (isFavorite(place)) {
+      showToast('Already in saved places');
+      return;
+    }
+    const next = [place, ...favorites].slice(0, MAX_FAVORITES);
+    setFavorites(next);
+    await saveFavorites(next);
+    const shortName = place.name.split(',')[0];
+    showToast('Saved to your places');
+    speakText(`${shortName} saved to your places.`);
   };
 
   // ── Status chip ───────────────────────────────────────────────────
@@ -195,18 +296,28 @@ export function NavigationScreen({ navigation }: any) {
               <Text style={styles.directionMeta}>in {formatDistance(distanceToStep)}</Text>
             )}
           </View>
-          <Ionicons
-            name="volume-high"
-            size={24}
-            color={colors.white}
-            onPress={() =>
-              speakText(
-                `${currentStep.instruction}, in ${
-                  distanceToStep != null ? formatDistance(distanceToStep) : 'a moment'
-                }`,
-              )
-            }
-          />
+          <View style={styles.cardActions}>
+            <Ionicons
+              name="volume-high"
+              size={24}
+              color={colors.white}
+              accessibilityLabel="Repeat instruction"
+              onPress={() =>
+                speakText(
+                  `${currentStep.instruction}, in ${
+                    distanceToStep != null ? spokenDistance(distanceToStep) : 'a moment'
+                  }. ${remainingMeters != null ? spokenDistance(remainingMeters) + ' remaining.' : ''}`,
+                )
+              }
+            />
+            <Ionicons
+              name={destination && isFavorite(destination) ? 'star' : 'star-outline'}
+              size={23}
+              color={colors.white}
+              accessibilityLabel="Save this destination"
+              onPress={() => destination && saveFavorite(destination)}
+            />
+          </View>
         </LinearGradient>
       ) : (
         // ── Destination search ────────────────────────────────────────
@@ -242,14 +353,16 @@ export function NavigationScreen({ navigation }: any) {
               <Text style={styles.routingText}>Finding a walking route…</Text>
             </View>
           )}
-          {results.map((place) => (
+          {results.map((place, index) => (
             <TouchableOpacity
               key={`${place.latitude},${place.longitude}`}
               style={styles.result}
               onPress={() => startRoute(place)}
-              accessibilityLabel={`Navigate to ${place.name}`}
+              accessibilityLabel={`Result number ${index + 1}. Navigate to ${place.name}`}
             >
-              <Ionicons name="location" size={18} color={colors.primary} />
+              <View style={styles.resultIndex}>
+                <Text style={styles.resultIndexText}>{index + 1}</Text>
+              </View>
               <View style={styles.resultCopy}>
                 <Text style={styles.resultName} numberOfLines={2}>{place.name}</Text>
                 {fix && (
@@ -264,6 +377,25 @@ export function NavigationScreen({ navigation }: any) {
               <Ionicons name="chevron-forward" size={17} color={colors.muted} />
             </TouchableOpacity>
           ))}
+          {results.length === 0 && favorites.length > 0 && (
+            <View>
+              <Text style={styles.sectionTitle}>Saved places</Text>
+              {favorites.map((place) => (
+                <TouchableOpacity
+                  key={`fav-${place.latitude},${place.longitude}`}
+                  style={styles.favorite}
+                  onPress={() => startRoute(place)}
+                  accessibilityLabel={`Navigate to saved place ${place.name.split(',')[0]}`}
+                >
+                  <Ionicons name="star" size={20} color={colors.warning} />
+                  <Text style={styles.favoriteName} numberOfLines={1}>
+                    {place.name.split(',')[0]}
+                  </Text>
+                  <Ionicons name="chevron-forward" size={17} color={colors.muted} />
+                </TouchableOpacity>
+              ))}
+            </View>
+          )}
         </View>
       )}
 
@@ -351,10 +483,16 @@ const styles = StyleSheet.create({
   searchButton: { width: 38, height: 38, borderRadius: radius.sm, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.primary },
   routing: { flexDirection: 'row', alignItems: 'center', gap: 8, padding: 10 },
   routingText: { color: colors.textSecondary, fontSize: 12 },
-  result: { flexDirection: 'row', alignItems: 'center', gap: 10, borderRadius: radius.md, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface, padding: 12, marginTop: 8 },
+  result: { minHeight: 64, flexDirection: 'row', alignItems: 'center', gap: 10, borderRadius: radius.md, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface, padding: 12, marginTop: 8 },
+  resultIndex: { width: 30, height: 30, borderRadius: 15, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.blueSoft },
+  resultIndexText: { color: colors.primary, fontSize: 14, fontWeight: '700' },
   resultCopy: { flex: 1 },
   resultName: { color: colors.text, fontSize: 13, fontWeight: '600' },
   resultDistance: { color: colors.textSecondary, fontSize: 11, marginTop: 2 },
+  sectionTitle: { color: colors.textSecondary, fontSize: 11, fontWeight: '700', textTransform: 'uppercase', letterSpacing: 0.8, marginTop: 14, marginBottom: 2 },
+  favorite: { minHeight: 60, flexDirection: 'row', alignItems: 'center', gap: 10, borderRadius: radius.md, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface, paddingHorizontal: 14, marginTop: 8 },
+  favoriteName: { flex: 1, color: colors.text, fontSize: 14, fontWeight: '600' },
+  cardActions: { alignItems: 'center', gap: 14 },
   mapWrap: { height: 300, overflow: 'hidden', borderRadius: radius.lg, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface, marginTop: 12 },
   placeholder: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 10, padding: 24 },
   placeholderText: { color: colors.textSecondary, fontSize: 12, textAlign: 'center', lineHeight: 18 },
