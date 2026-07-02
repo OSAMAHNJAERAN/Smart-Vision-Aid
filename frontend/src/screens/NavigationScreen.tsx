@@ -1,4 +1,5 @@
 import { Ionicons } from '@expo/vector-icons';
+import { AudioModule, RecordingPresets, useAudioRecorder } from 'expo-audio';
 import { useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
@@ -27,8 +28,9 @@ import {
   searchPlaces,
   WalkingRoute,
 } from '../services/routingService';
-import { speakText } from '../services/speechService';
+import { speakText, speakTextThen } from '../services/speechService';
 import { loadFavorites, saveFavorites } from '../services/storageService';
+import { extractDestination, hasVoiceSupport, transcribeAudio } from '../services/voiceService';
 
 const WALKING_SPEED_MPS = 1.35;
 const STEP_ADVANCE_METERS = 18;
@@ -93,6 +95,10 @@ export function NavigationScreen({ navigation }: any) {
   const [destination, setDestination] = useState<Place | null>(null);
   const [route, setRoute] = useState<WalkingRoute | null>(null);
   const [stepIndex, setStepIndex] = useState(0);
+
+  const [voiceState, setVoiceState] = useState<'idle' | 'listening' | 'processing'>('idle');
+  const recorder = useAudioRecorder(RecordingPresets.HIGH_QUALITY);
+  const voiceTimeout = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const stopWatch = useRef<(() => void) | null>(null);
   const announcedGps = useRef(false);
@@ -262,6 +268,84 @@ export function NavigationScreen({ navigation }: any) {
     speakText(`${shortName} saved to your places.`);
   };
 
+  // ── Voice command: "I wanna go to the coffee shop" ────────────────
+  const startVoice = async () => {
+    if (!hasVoiceSupport()) {
+      showToast('Voice input needs a free Groq key in frontend/.env');
+      speakText(
+        'Voice input is not set up yet. It needs a free Groq API key. You can still type your destination.',
+      );
+      return;
+    }
+    const permission = await AudioModule.requestRecordingPermissionsAsync();
+    if (!permission.granted) {
+      showToast('Microphone denied — type your destination instead');
+      speakText('Microphone access was denied. Please type your destination.');
+      return;
+    }
+    speakTextThen('Listening. Where do you want to go?', async () => {
+      try {
+        await recorder.prepareToRecordAsync();
+        recorder.record();
+        setVoiceState('listening');
+        vibrate([0, 150]);
+        // Safety net: stop by itself if the user forgets to tap again
+        voiceTimeout.current = setTimeout(() => stopVoice(), 8000);
+      } catch {
+        setVoiceState('idle');
+        showToast('Could not start the microphone');
+      }
+    });
+  };
+
+  const stopVoice = async () => {
+    if (voiceTimeout.current) {
+      clearTimeout(voiceTimeout.current);
+      voiceTimeout.current = null;
+    }
+    setVoiceState('processing');
+    try {
+      await recorder.stop();
+      const uri = recorder.uri;
+      if (!uri) throw new Error('No recording');
+
+      const transcript = await transcribeAudio(uri);
+      const spoken = extractDestination(transcript);
+      if (!spoken) {
+        speakText('Sorry, I did not catch that. Please try again.');
+        return;
+      }
+
+      speakText(`Looking for ${spoken}.`);
+      const places = await searchPlaces(spoken, fix ?? undefined);
+      if (!places.length) {
+        speakText(`Sorry, I could not find ${spoken} nearby. Please try again.`);
+        return;
+      }
+
+      // Nearest match first — start guiding immediately
+      const nearest = places[0];
+      const shortName = nearest.name.split(',')[0];
+      if (fix) {
+        const away = distanceBetween(fix.latitude, fix.longitude, nearest.latitude, nearest.longitude);
+        speakText(`Found ${shortName}, ${spokenDistance(away)} away. Starting navigation.`);
+      } else {
+        speakText(`Found ${shortName}. Starting navigation.`);
+      }
+      await startRoute(nearest);
+    } catch {
+      speakText('Sorry, something went wrong with voice input. Please try again or type your destination.');
+      showToast('Voice input failed — check your connection');
+    } finally {
+      setVoiceState('idle');
+    }
+  };
+
+  const handleMicTap = () => {
+    if (voiceState === 'listening') stopVoice();
+    else if (voiceState === 'idle') startVoice();
+  };
+
   // ── Status chip ───────────────────────────────────────────────────
   const chip = denied
     ? { label: 'Simulated', tone: 'red' as const }
@@ -322,6 +406,29 @@ export function NavigationScreen({ navigation }: any) {
       ) : (
         // ── Destination search ────────────────────────────────────────
         <View>
+          <TouchableOpacity
+            style={[styles.micButton, voiceState === 'listening' && styles.micListening]}
+            onPress={handleMicTap}
+            disabled={voiceState === 'processing'}
+            accessibilityLabel={
+              voiceState === 'listening'
+                ? 'Listening. Tap when you finish speaking.'
+                : 'Tap and say where you want to go'
+            }
+          >
+            {voiceState === 'processing' ? (
+              <ActivityIndicator size="small" color={colors.white} />
+            ) : (
+              <Ionicons name={voiceState === 'listening' ? 'mic' : 'mic-outline'} size={26} color={colors.white} />
+            )}
+            <Text style={styles.micLabel}>
+              {voiceState === 'listening'
+                ? 'Listening… tap when done'
+                : voiceState === 'processing'
+                  ? 'Understanding…'
+                  : 'Tap and say where to go'}
+            </Text>
+          </TouchableOpacity>
           <View style={styles.searchRow}>
             <Ionicons name="search" size={18} color={colors.muted} />
             <TextInput
@@ -478,6 +585,9 @@ const styles = StyleSheet.create({
   directionCopy: { flex: 1 },
   directionMeta: { color: 'rgba(255,255,255,0.82)', fontSize: 10, fontWeight: '700' },
   directionTitle: { color: colors.white, fontSize: 18, fontWeight: '700', marginVertical: 2 },
+  micButton: { minHeight: 60, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 10, borderRadius: radius.md, backgroundColor: colors.primary, marginBottom: 10 },
+  micListening: { backgroundColor: colors.danger },
+  micLabel: { color: colors.white, fontSize: 15, fontWeight: '700' },
   searchRow: { flexDirection: 'row', alignItems: 'center', gap: 8, borderRadius: radius.md, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface, paddingLeft: 12, paddingRight: 6, height: 50 },
   searchInput: { flex: 1, color: colors.text, fontSize: 14 },
   searchButton: { width: 38, height: 38, borderRadius: radius.sm, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.primary },
