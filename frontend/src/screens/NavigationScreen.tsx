@@ -1,6 +1,13 @@
 import { Ionicons } from '@expo/vector-icons';
 import { useEffect, useRef, useState } from 'react';
-import { StyleSheet, Text, View } from 'react-native';
+import {
+  ActivityIndicator,
+  StyleSheet,
+  Text,
+  TextInput,
+  TouchableOpacity,
+  View,
+} from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
 import { AppButton } from '../components/AppButton';
 import { AppHeader } from '../components/AppHeader';
@@ -12,21 +19,64 @@ import { colors } from '../constants/colors';
 import { radius } from '../constants/spacing';
 import { useApp } from '../context/AppContext';
 import { GpsFix, watchPosition } from '../services/locationService';
+import {
+  distanceBetween,
+  getWalkingRoute,
+  Place,
+  searchPlaces,
+  WalkingRoute,
+} from '../services/routingService';
 import { speakText } from '../services/speechService';
+
+const WALKING_SPEED_MPS = 1.35;
+const STEP_ADVANCE_METERS = 18;
+const ARRIVAL_METERS = 15;
+
+function formatDistance(meters: number): string {
+  if (meters >= 1000) return `${(meters / 1000).toFixed(1)} km`;
+  return `${Math.round(meters)} m`;
+}
+
+function formatEta(remainingMeters: number): string {
+  const eta = new Date(Date.now() + (remainingMeters / WALKING_SPEED_MPS) * 1000);
+  const hours = eta.getHours() % 12 || 12;
+  const minutes = eta.getMinutes().toString().padStart(2, '0');
+  return `${hours}:${minutes} ${eta.getHours() >= 12 ? 'PM' : 'AM'}`;
+}
+
+function instructionIcon(instruction: string): keyof typeof Ionicons.glyphMap {
+  const lower = instruction.toLowerCase();
+  if (lower.includes('arrived')) return 'flag';
+  if (lower.includes('right')) return 'return-up-forward';
+  if (lower.includes('left')) return 'return-up-back';
+  if (lower.includes('roundabout')) return 'sync';
+  return 'arrow-up';
+}
 
 export function NavigationScreen({ navigation }: any) {
   const { showToast } = useApp();
   const [permissionVisible, setPermissionVisible] = useState(true);
   const [denied, setDenied] = useState(false);
   const [fix, setFix] = useState<GpsFix | null>(null);
+
+  const [query, setQuery] = useState('');
+  const [results, setResults] = useState<Place[]>([]);
+  const [searching, setSearching] = useState(false);
+  const [fetchingRoute, setFetchingRoute] = useState(false);
+
+  const [destination, setDestination] = useState<Place | null>(null);
+  const [route, setRoute] = useState<WalkingRoute | null>(null);
+  const [stepIndex, setStepIndex] = useState(0);
+
   const stopWatch = useRef<(() => void) | null>(null);
-  const announced = useRef(false);
+  const announcedGps = useRef(false);
+  const announcedArrival = useRef(false);
 
   const startTracking = async () => {
     stopWatch.current = await watchPosition((next) => {
       setFix(next);
-      if (!announced.current) {
-        announced.current = true;
+      if (!announcedGps.current) {
+        announcedGps.current = true;
         speakText('GPS signal locked. Live map is active.');
       }
     });
@@ -34,10 +84,88 @@ export function NavigationScreen({ navigation }: any) {
 
   useEffect(() => () => stopWatch.current?.(), []);
 
+  // ── Turn-by-turn: advance steps as the user approaches each maneuver ──
+  const currentStep = route?.steps[stepIndex] ?? null;
+  const distanceToStep =
+    fix && currentStep
+      ? distanceBetween(fix.latitude, fix.longitude, currentStep.latitude, currentStep.longitude)
+      : null;
+
+  useEffect(() => {
+    if (!route || !fix || distanceToStep == null) return;
+    const isLastStep = stepIndex >= route.steps.length - 1;
+
+    if (!isLastStep && distanceToStep < STEP_ADVANCE_METERS) {
+      const next = route.steps[stepIndex + 1];
+      setStepIndex(stepIndex + 1);
+      speakText(next.instruction);
+    } else if (isLastStep && distanceToStep < ARRIVAL_METERS && !announcedArrival.current) {
+      announcedArrival.current = true;
+      speakText('You have arrived at your destination.');
+      showToast('Arrived at destination');
+    }
+  }, [fix, route, stepIndex, distanceToStep]);
+
+  const remainingMeters =
+    route && distanceToStep != null
+      ? distanceToStep +
+        route.steps.slice(stepIndex).reduce((sum, s) => sum + s.distanceMeters, 0)
+      : null;
+
+  // ── Actions ───────────────────────────────────────────────────────
+  const runSearch = async () => {
+    if (!query.trim()) return;
+    setSearching(true);
+    setResults([]);
+    try {
+      const places = await searchPlaces(query.trim(), fix ?? undefined);
+      setResults(places);
+      if (!places.length) showToast('No places found — try another name');
+    } catch {
+      showToast('Search failed — check your connection');
+    } finally {
+      setSearching(false);
+    }
+  };
+
+  const startRoute = async (place: Place) => {
+    if (!fix) {
+      showToast('Waiting for a GPS signal first');
+      return;
+    }
+    setFetchingRoute(true);
+    setResults([]);
+    try {
+      const walkingRoute = await getWalkingRoute(fix, place);
+      setDestination(place);
+      setRoute(walkingRoute);
+      setStepIndex(0);
+      announcedArrival.current = false;
+      const minutes = Math.max(1, Math.round(walkingRoute.durationSeconds / 60));
+      speakText(
+        `Route found. ${formatDistance(walkingRoute.distanceMeters)}, about ${minutes} minutes. ` +
+          walkingRoute.steps[0].instruction,
+      );
+    } catch {
+      showToast('No walking route found to that place');
+    } finally {
+      setFetchingRoute(false);
+    }
+  };
+
+  const endRoute = () => {
+    setRoute(null);
+    setDestination(null);
+    setStepIndex(0);
+    announcedArrival.current = false;
+    showToast('Navigation ended');
+  };
+
+  // ── Status chip ───────────────────────────────────────────────────
   const chip = denied
     ? { label: 'Simulated', tone: 'red' as const }
     : fix
-      ? { label: 'Live GPS', tone: 'green' as const }
+      ? { label: route ? 'Navigating' : 'Live GPS', tone: 'green' as const }
       : { label: 'Locating…', tone: 'blue' as const };
 
   const speedKmh = fix?.speedMps != null && fix.speedMps >= 0 ? fix.speedMps * 3.6 : null;
@@ -51,15 +179,94 @@ export function NavigationScreen({ navigation }: any) {
           <Text style={styles.deniedText}>Location denied. Using the simulated map.</Text>
         </View>
       )}
-      <LinearGradient colors={[colors.primaryLight, colors.primaryDark]} style={styles.direction}>
-        <View style={styles.turn}><Ionicons name="return-up-forward" size={33} color={colors.white} /></View>
-        <View style={styles.directionCopy}>
-          <Text style={styles.directionMeta}>Next direction · routing preview</Text>
-          <Text style={styles.directionTitle}>Turn right</Text>
-          <Text style={styles.directionMeta}>in 50 meters</Text>
+
+      {route && currentStep ? (
+        // ── Active turn-by-turn card ──────────────────────────────────
+        <LinearGradient colors={[colors.primaryLight, colors.primaryDark]} style={styles.direction}>
+          <View style={styles.turn}>
+            <Ionicons name={instructionIcon(currentStep.instruction)} size={33} color={colors.white} />
+          </View>
+          <View style={styles.directionCopy}>
+            <Text style={styles.directionMeta} numberOfLines={1}>
+              To {destination?.name ?? 'destination'}
+            </Text>
+            <Text style={styles.directionTitle} numberOfLines={2}>{currentStep.instruction}</Text>
+            {distanceToStep != null && (
+              <Text style={styles.directionMeta}>in {formatDistance(distanceToStep)}</Text>
+            )}
+          </View>
+          <Ionicons
+            name="volume-high"
+            size={24}
+            color={colors.white}
+            onPress={() =>
+              speakText(
+                `${currentStep.instruction}, in ${
+                  distanceToStep != null ? formatDistance(distanceToStep) : 'a moment'
+                }`,
+              )
+            }
+          />
+        </LinearGradient>
+      ) : (
+        // ── Destination search ────────────────────────────────────────
+        <View>
+          <View style={styles.searchRow}>
+            <Ionicons name="search" size={18} color={colors.muted} />
+            <TextInput
+              style={styles.searchInput}
+              placeholder="Where do you want to go?"
+              placeholderTextColor={colors.muted}
+              value={query}
+              onChangeText={setQuery}
+              onSubmitEditing={runSearch}
+              returnKeyType="search"
+              accessibilityLabel="Destination search"
+            />
+            <TouchableOpacity
+              style={styles.searchButton}
+              onPress={runSearch}
+              disabled={searching}
+              accessibilityLabel="Search for destination"
+            >
+              {searching ? (
+                <ActivityIndicator size="small" color={colors.white} />
+              ) : (
+                <Ionicons name="arrow-forward" size={18} color={colors.white} />
+              )}
+            </TouchableOpacity>
+          </View>
+          {fetchingRoute && (
+            <View style={styles.routing}>
+              <ActivityIndicator size="small" color={colors.primary} />
+              <Text style={styles.routingText}>Finding a walking route…</Text>
+            </View>
+          )}
+          {results.map((place) => (
+            <TouchableOpacity
+              key={`${place.latitude},${place.longitude}`}
+              style={styles.result}
+              onPress={() => startRoute(place)}
+              accessibilityLabel={`Navigate to ${place.name}`}
+            >
+              <Ionicons name="location" size={18} color={colors.primary} />
+              <View style={styles.resultCopy}>
+                <Text style={styles.resultName} numberOfLines={2}>{place.name}</Text>
+                {fix && (
+                  <Text style={styles.resultDistance}>
+                    {formatDistance(
+                      distanceBetween(fix.latitude, fix.longitude, place.latitude, place.longitude),
+                    )}{' '}
+                    away
+                  </Text>
+                )}
+              </View>
+              <Ionicons name="chevron-forward" size={17} color={colors.muted} />
+            </TouchableOpacity>
+          ))}
         </View>
-        <Ionicons name="volume-high" size={24} color={colors.white} onPress={() => speakText('Turn right in 50 meters')} />
-      </LinearGradient>
+      )}
+
       <View style={styles.mapWrap} accessibilityLabel={fix ? 'Live map centered on your position' : 'Map is waiting for a GPS signal'}>
         {denied ? (
           <View style={styles.placeholder}>
@@ -68,7 +275,11 @@ export function NavigationScreen({ navigation }: any) {
           </View>
         ) : (
           <>
-            <LiveMap fix={fix} />
+            <LiveMap
+              fix={fix}
+              route={route?.coordinates ?? null}
+              destination={destination}
+            />
             {!fix && (
               <View style={styles.locating}>
                 <Ionicons name="locate" size={15} color={colors.primary} />
@@ -78,26 +289,40 @@ export function NavigationScreen({ navigation }: any) {
           </>
         )}
       </View>
+
       <View style={styles.summary}>
-        {[
-          [fix ? `${fix.latitude.toFixed(4)}, ${fix.longitude.toFixed(4)}` : '—', 'Position'],
-          [fix?.accuracy != null ? `±${Math.round(fix.accuracy)} m` : '—', 'Accuracy'],
-          [speedKmh != null ? `${speedKmh.toFixed(1)} km/h` : '—', 'Speed'],
-        ].map(([value, label]) => (
+        {(route && remainingMeters != null
+          ? [
+              [formatDistance(remainingMeters), 'Remaining'],
+              [formatEta(remainingMeters), 'ETA'],
+              [speedKmh != null ? `${speedKmh.toFixed(1)} km/h` : '—', 'Speed'],
+            ]
+          : [
+              [fix ? `${fix.latitude.toFixed(4)}, ${fix.longitude.toFixed(4)}` : '—', 'Position'],
+              [fix?.accuracy != null ? `±${Math.round(fix.accuracy)} m` : '—', 'Accuracy'],
+              [speedKmh != null ? `${speedKmh.toFixed(1)} km/h` : '—', 'Speed'],
+            ]
+        ).map(([value, label]) => (
           <View key={label} style={styles.summaryItem}>
             <Text style={styles.summaryValue}>{value}</Text>
             <Text style={styles.summaryLabel}>{label}</Text>
           </View>
         ))}
       </View>
-      <AppButton
-        label="End Navigation"
-        onPress={() => {
-          stopWatch.current?.();
-          showToast('Navigation ended');
-          navigation.goBack();
-        }}
-      />
+
+      {route ? (
+        <AppButton label="End Navigation" variant="danger" onPress={endRoute} />
+      ) : (
+        <AppButton
+          label="Back to Home"
+          variant="secondary"
+          onPress={() => {
+            stopWatch.current?.();
+            navigation.goBack();
+          }}
+        />
+      )}
+
       <PermissionState
         kind="location"
         visible={permissionVisible}
@@ -120,8 +345,17 @@ const styles = StyleSheet.create({
   turn: { width: 56, height: 56, borderRadius: 17, alignItems: 'center', justifyContent: 'center', backgroundColor: 'rgba(255,255,255,0.18)' },
   directionCopy: { flex: 1 },
   directionMeta: { color: 'rgba(255,255,255,0.82)', fontSize: 10, fontWeight: '700' },
-  directionTitle: { color: colors.white, fontSize: 20, fontWeight: '700', marginVertical: 2 },
-  mapWrap: { height: 320, overflow: 'hidden', borderRadius: radius.lg, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface, marginTop: 12 },
+  directionTitle: { color: colors.white, fontSize: 18, fontWeight: '700', marginVertical: 2 },
+  searchRow: { flexDirection: 'row', alignItems: 'center', gap: 8, borderRadius: radius.md, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface, paddingLeft: 12, paddingRight: 6, height: 50 },
+  searchInput: { flex: 1, color: colors.text, fontSize: 14 },
+  searchButton: { width: 38, height: 38, borderRadius: radius.sm, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.primary },
+  routing: { flexDirection: 'row', alignItems: 'center', gap: 8, padding: 10 },
+  routingText: { color: colors.textSecondary, fontSize: 12 },
+  result: { flexDirection: 'row', alignItems: 'center', gap: 10, borderRadius: radius.md, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface, padding: 12, marginTop: 8 },
+  resultCopy: { flex: 1 },
+  resultName: { color: colors.text, fontSize: 13, fontWeight: '600' },
+  resultDistance: { color: colors.textSecondary, fontSize: 11, marginTop: 2 },
+  mapWrap: { height: 300, overflow: 'hidden', borderRadius: radius.lg, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface, marginTop: 12 },
   placeholder: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 10, padding: 24 },
   placeholderText: { color: colors.textSecondary, fontSize: 12, textAlign: 'center', lineHeight: 18 },
   locating: { position: 'absolute', left: 12, top: 12, flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 10, paddingVertical: 6, borderRadius: radius.pill, backgroundColor: 'rgba(255,255,255,0.92)' },

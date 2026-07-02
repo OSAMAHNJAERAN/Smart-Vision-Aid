@@ -6,8 +6,8 @@ import { GpsFix } from '../services/locationService';
 
 /**
  * Live map rendered with Leaflet + OpenStreetMap inside a WebView.
- * Free and key-less, so it works in Expo Go. GPS fixes come from
- * expo-location on the native side and are pushed into the page.
+ * Free and key-less, so it works in Expo Go. GPS fixes and routes
+ * come from the native side and are pushed into the page.
  */
 
 const MAP_HTML = `<!DOCTYPE html>
@@ -30,6 +30,10 @@ const MAP_HTML = `<!DOCTYPE html>
 
   var marker = null;
   var circle = null;
+  var routeLine = null;
+  var destMarker = null;
+  var followUser = true;
+
   window.updatePosition = function (lat, lng, acc) {
     if (!marker) {
       circle = L.circle([lat, lng], {
@@ -45,30 +49,75 @@ const MAP_HTML = `<!DOCTYPE html>
       marker.setLatLng([lat, lng]);
       circle.setLatLng([lat, lng]);
       circle.setRadius(acc || 15);
-      map.panTo([lat, lng]);
+      if (followUser) map.panTo([lat, lng]);
     }
   };
+
+  window.setRoute = function (coords, destLat, destLng) {
+    window.clearRoute();
+    routeLine = L.polyline(coords, {
+      color: '${colors.primary}', weight: 5, opacity: 0.85
+    }).addTo(map);
+    destMarker = L.circleMarker([destLat, destLng], {
+      radius: 9, color: '#fff', weight: 2,
+      fillColor: '${colors.danger}', fillOpacity: 1
+    }).addTo(map);
+    followUser = false;
+    map.fitBounds(routeLine.getBounds(), { padding: [36, 36] });
+  };
+
+  window.clearRoute = function () {
+    if (routeLine) { map.removeLayer(routeLine); routeLine = null; }
+    if (destMarker) { map.removeLayer(destMarker); destMarker = null; }
+    followUser = true;
+  };
+
   true;
 </script>
 </body>
 </html>`;
 
-type Props = { fix: GpsFix | null };
+type Props = {
+  fix: GpsFix | null;
+  /** Route path as [latitude, longitude] pairs; null clears the route. */
+  route: [number, number][] | null;
+  destination: { latitude: number; longitude: number } | null;
+};
 
-export function LiveMap({ fix }: Props) {
+export function LiveMap({ fix, route, destination }: Props) {
   const webRef = useRef<WebView>(null);
   const latestFix = useRef<GpsFix | null>(null);
+  const latestRoute = useRef<Props['route']>(null);
+  const latestDest = useRef<Props['destination']>(null);
 
-  const push = (f: GpsFix) => {
+  const pushFix = (f: GpsFix) => {
     webRef.current?.injectJavaScript(
       `if (window.updatePosition) window.updatePosition(${f.latitude}, ${f.longitude}, ${f.accuracy ?? 'null'}); true;`,
     );
   };
 
+  const pushRoute = (r: Props['route'], d: Props['destination']) => {
+    if (r && d) {
+      webRef.current?.injectJavaScript(
+        `if (window.setRoute) window.setRoute(${JSON.stringify(r)}, ${d.latitude}, ${d.longitude}); true;`,
+      );
+    } else {
+      webRef.current?.injectJavaScript(
+        'if (window.clearRoute) window.clearRoute(); true;',
+      );
+    }
+  };
+
   useEffect(() => {
     latestFix.current = fix;
-    if (fix) push(fix);
+    if (fix) pushFix(fix);
   }, [fix]);
+
+  useEffect(() => {
+    latestRoute.current = route;
+    latestDest.current = destination;
+    pushRoute(route, destination);
+  }, [route, destination]);
 
   return (
     <View style={styles.container}>
@@ -79,8 +128,9 @@ export function LiveMap({ fix }: Props) {
         javaScriptEnabled
         domStorageEnabled
         onLoadEnd={() => {
-          // The page may finish loading after the first GPS fix arrived
-          if (latestFix.current) push(latestFix.current);
+          // The page may finish loading after data already arrived
+          if (latestFix.current) pushFix(latestFix.current);
+          if (latestRoute.current) pushRoute(latestRoute.current, latestDest.current);
         }}
         style={styles.web}
       />
