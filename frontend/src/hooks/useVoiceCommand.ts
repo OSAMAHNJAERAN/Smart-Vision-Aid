@@ -51,7 +51,8 @@ export function useVoiceCommand(
         return;
       }
       await handler.current(transcript);
-    } catch {
+    } catch (error) {
+      console.error('[voice] failed:', error);
       speakText('Sorry, voice input failed. Please try again, or use the buttons.');
     } finally {
       setState('idle');

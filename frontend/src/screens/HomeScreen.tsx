@@ -46,6 +46,12 @@ export function HomeScreen() {
         speakText('Okay, history.');
         navigation.navigate('HistoryTab');
         break;
+      case 'stop':
+        speakText('Okay, I will stay quiet. Tap the voice chip at the top whenever you need me.');
+        break;
+      case 'home':
+        speakText('You are already on the home screen.');
+        break;
       default:
         speakText(
           'Sorry, I did not understand. You can say: navigation, detect hazards, describe scene, or recognize object.',

@@ -55,16 +55,27 @@ export function distanceBetween(
 /**
  * Search for places by name. If a current position is given, results
  * are sorted nearest-first so "pharmacy" finds the one nearby.
+ * With `boundedKm` set, only places inside that radius are returned —
+ * ideal for spoken queries like "MMU", which should mean the local one.
  */
 export async function searchPlaces(
   query: string,
   near?: { latitude: number; longitude: number },
+  options?: { boundedKm?: number },
 ): Promise<Place[]> {
   const params = new URLSearchParams({
     q: query,
     format: 'jsonv2',
     limit: '5',
   });
+  if (near && options?.boundedKm) {
+    const deg = options.boundedKm / 111; // ~111 km per degree
+    params.set(
+      'viewbox',
+      `${near.longitude - deg},${near.latitude + deg},${near.longitude + deg},${near.latitude - deg}`,
+    );
+    params.set('bounded', '1');
+  }
   const res = await fetch(`${NOMINATIM_URL}?${params}`, {
     headers: { 'User-Agent': USER_AGENT },
   });

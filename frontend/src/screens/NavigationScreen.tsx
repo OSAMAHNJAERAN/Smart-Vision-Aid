@@ -28,9 +28,16 @@ import {
   WalkingRoute,
 } from '../services/routingService';
 import { useVoiceCommand } from '../hooks/useVoiceCommand';
+import { checkPermission } from '../services/permissionService';
 import { speakText } from '../services/speechService';
 import { loadFavorites, saveFavorites } from '../services/storageService';
-import { extractDestination, hasVoiceSupport } from '../services/voiceService';
+import {
+  extractDestination,
+  hasVoiceSupport,
+  isFeatureWord,
+  normalizeDestination,
+  parseIntent,
+} from '../services/voiceService';
 
 const WALKING_SPEED_MPS = 1.35;
 const STEP_ADVANCE_METERS = 18;
@@ -82,7 +89,7 @@ function instructionIcon(instruction: string): keyof typeof Ionicons.glyphMap {
 
 export function NavigationScreen({ navigation, route: navParams }: any) {
   const { showToast, settings } = useApp();
-  const [permissionVisible, setPermissionVisible] = useState(true);
+  const [permissionVisible, setPermissionVisible] = useState(false);
   const [denied, setDenied] = useState(false);
   const [fix, setFix] = useState<GpsFix | null>(null);
 
@@ -109,6 +116,31 @@ export function NavigationScreen({ navigation, route: navParams }: any) {
   useEffect(() => {
     loadFavorites().then(setFavorites);
   }, []);
+
+  // Android remembers the location permission — only show the modal on
+  // the very first run. Otherwise go straight into the voice flow.
+  useEffect(() => {
+    checkPermission('location').then((granted) => {
+      if (granted) {
+        beginNavigation();
+      } else {
+        setPermissionVisible(true);
+        speakText(
+          'Location permission is needed for the live map. Two options are on screen: ' +
+            'allow for this session, or continue with simulation only.',
+        );
+      }
+    });
+  }, []);
+
+  // Shared start-up: begin GPS tracking and open the voice conversation
+  const beginNavigation = () => {
+    setDenied(false);
+    startTracking();
+    if (!pendingVoiceQuery.current && hasVoiceSupport()) {
+      voice.listen('Where do you want to go?');
+    }
+  };
 
   const vibrate = (pattern: number[]) => {
     if (settings.vibration) Vibration.vibrate(pattern);
@@ -281,9 +313,25 @@ export function NavigationScreen({ navigation, route: navParams }: any) {
     }
     speakText(`Looking for ${spoken}.`);
     try {
-      const places = await searchPlaces(spoken, fix);
+      // Clean the spoken phrase into a proper place query, then prefer
+      // matches within ~25 km before searching the whole world.
+      const query = await normalizeDestination(spoken);
+      let places = await searchPlaces(query, fix, { boundedKm: 25 });
+      if (!places.length) places = await searchPlaces(query, fix);
+      if (!places.length && query.toLowerCase() !== spoken.toLowerCase()) {
+        places = await searchPlaces(spoken, fix, { boundedKm: 25 });
+      }
+      console.log('[voice] found:', places.length, places[0]?.name ?? '(none)');
       if (!places.length) {
-        speakText(`Sorry, I could not find ${spoken} nearby. Please try again.`);
+        if (!voiceRetried.current) {
+          voiceRetried.current = true;
+          setTimeout(
+            () => voice.listen(`Sorry, I could not find ${spoken}. Say the place again, or say stop.`),
+            300,
+          );
+        } else {
+          speakText(`Sorry, I could not find ${spoken} nearby. You can also type it, or say stop.`);
+        }
         return;
       }
       const nearest = places[0];
@@ -301,8 +349,50 @@ export function NavigationScreen({ navigation, route: navParams }: any) {
 
   const voice = useVoiceCommand(
     async (transcript) => {
-      const spoken = extractDestination(transcript);
-      if (!spoken) {
+      const intent = parseIntent(transcript);
+
+      // Global commands work here too — the assistant is one brain
+      if (intent.kind === 'home' || (intent.kind === 'stop' && !route)) {
+        speakText('Okay, going back home.');
+        navigation.goBack();
+        return;
+      }
+      if (intent.kind === 'stop') {
+        speakText('Okay, navigation ended.');
+        endRoute();
+        return;
+      }
+      if (intent.kind === 'hazard') {
+        speakText('Okay, hazard detection.');
+        navigation.navigate('HazardDetection');
+        return;
+      }
+      if (intent.kind === 'scene') {
+        speakText('Okay, scene description.');
+        navigation.navigate('SceneDescription');
+        return;
+      }
+      if (intent.kind === 'object') {
+        speakText('Okay, recognize object.');
+        navigation.navigate('RecognizeObject');
+        return;
+      }
+      if (intent.kind === 'history') {
+        speakText('Okay, history.');
+        navigation.navigate('MainTabs', { screen: 'HistoryTab' });
+        return;
+      }
+      if (intent.kind === 'navigate' && !intent.destination) {
+        // "navigation" — already here; just ask for the place
+        setTimeout(() => voice.listen('You are on navigation. Where do you want to go?'), 300);
+        return;
+      }
+
+      const spoken = intent.kind === 'navigate' && intent.destination
+        ? intent.destination
+        : extractDestination(transcript);
+      // Noise like "so", or feature names ("navigation"), are not places
+      if (spoken.length < 3 || isFeatureWord(spoken)) {
         askAgain();
         return;
       }
@@ -564,13 +654,7 @@ export function NavigationScreen({ navigation, route: navParams }: any) {
           setPermissionVisible(false);
           setDenied(!granted);
           showToast(granted ? 'Location permission granted' : 'Location denied — simulated map active');
-          if (granted) {
-            startTracking();
-            // The assistant asks by itself — no button needed
-            if (!pendingVoiceQuery.current && hasVoiceSupport()) {
-              voice.listen('Where do you want to go?');
-            }
-          }
+          if (granted) beginNavigation();
         }}
       />
     </Screen>
