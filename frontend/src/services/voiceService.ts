@@ -26,6 +26,8 @@ export async function transcribeAudio(uri: string): Promise<string> {
   form.append('file', { uri, name: 'speech.m4a', type: 'audio/m4a' } as any);
   form.append('model', WHISPER_MODEL);
   form.append('response_format', 'json');
+  // English only — fixing the language improves transcription accuracy
+  form.append('language', 'en');
 
   const res = await fetch(TRANSCRIBE_URL, {
     method: 'POST',
@@ -40,12 +42,11 @@ export async function transcribeAudio(uri: string): Promise<string> {
   return (data.text ?? '').trim();
 }
 
-// Phrases that come before the destination, English and Malay.
+// Phrases that come before the destination.
 const COMMAND_PREFIXES = [
   'i want to go to', 'i wanna go to', 'i would like to go to',
   'take me to', 'bring me to', 'navigate to', 'walk to', 'go to',
   'find me', 'find', 'where is',
-  'saya nak pergi ke', 'saya mahu pergi ke', 'bawa saya ke', 'pergi ke', 'cari',
 ];
 
 /**
@@ -80,7 +81,7 @@ export type VoiceIntent =
   | { kind: 'unknown'; text: string };
 
 /**
- * Understand what the user asked for, in English or Malay:
+ * Understand what the user asked for:
  * "take me to the pharmacy" → navigate to "pharmacy"
  * "detect hazards" → hazard detection, "describe the scene" → scene…
  */
@@ -94,11 +95,11 @@ export function parseIntent(transcript: string): VoiceIntent {
     if (destination.length > 1) return { kind: 'navigate', destination };
   }
 
-  if (contains(['hazard', 'detect', 'detection', 'scan', 'bahaya'])) return { kind: 'hazard' };
-  if (contains(['describe', 'scene', 'around me', 'sekeliling'])) return { kind: 'scene' };
-  if (contains(['recognize', 'recognise', 'object', 'identify', 'objek'])) return { kind: 'object' };
-  if (contains(['history', 'sejarah'])) return { kind: 'history' };
-  if (contains(['navigation', 'navigate', 'directions', 'route', 'jalan'])) return { kind: 'navigate' };
+  if (contains(['hazard', 'detect', 'detection', 'scan'])) return { kind: 'hazard' };
+  if (contains(['describe', 'scene', 'around me'])) return { kind: 'scene' };
+  if (contains(['recognize', 'recognise', 'object', 'identify'])) return { kind: 'object' };
+  if (contains(['history'])) return { kind: 'history' };
+  if (contains(['navigation', 'navigate', 'directions', 'route'])) return { kind: 'navigate' };
 
   return { kind: 'unknown', text };
 }
