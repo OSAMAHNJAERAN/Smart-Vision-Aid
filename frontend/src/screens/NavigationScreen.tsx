@@ -46,6 +46,14 @@ const PRE_TURN_WARNING_METERS = 60;
 const PROGRESS_INTERVAL_METERS = 200;
 const MAX_FAVORITES = 4;
 
+// Generic place types worth offering as a nearby fallback when the
+// exact spoken name is not in the map ("MMU library" → nearest library)
+const GENERIC_PLACES = [
+  'library', 'cafe', 'coffee', 'pharmacy', 'clinic', 'hospital',
+  'mosque', 'surau', 'restaurant', 'mall', 'bank', 'atm',
+  'school', 'park', 'supermarket', 'bakery',
+];
+
 // Vibration patterns (milliseconds): pause, buzz, pause, buzz…
 const VIBRATE_LEFT = [0, 400];
 const VIBRATE_RIGHT = [0, 150, 120, 150];
@@ -178,11 +186,15 @@ export function NavigationScreen({ navigation, route: navParams }: any) {
     if (!route || !fix || distanceToStep == null || !currentStep) return;
     const isLastStep = stepIndex >= route.steps.length - 1;
 
+    // While a voice conversation is open, don't talk over it — except
+    // for arrival, which always matters most
+    const inConversation = voiceActive.current;
+
     if (!isLastStep && distanceToStep < STEP_ADVANCE_METERS) {
       // Passed the maneuver — announce the next one and buzz its direction
       const next = route.steps[stepIndex + 1];
       setStepIndex(stepIndex + 1);
-      speakText(next.instruction);
+      if (!inConversation) speakText(next.instruction);
       vibrate(vibrationFor(next.instruction));
     } else if (isLastStep && distanceToStep < ARRIVAL_METERS && !announcedArrival.current) {
       announcedArrival.current = true;
@@ -192,6 +204,7 @@ export function NavigationScreen({ navigation, route: navParams }: any) {
     } else if (
       // Early warning while approaching the upcoming turn
       !isLastStep &&
+      !inConversation &&
       distanceToStep < PRE_TURN_WARNING_METERS &&
       distanceToStep >= STEP_ADVANCE_METERS &&
       warnedStepIndex.current !== stepIndex
@@ -199,7 +212,7 @@ export function NavigationScreen({ navigation, route: navParams }: any) {
       warnedStepIndex.current = stepIndex;
       speakText(`In ${spokenDistance(distanceToStep)}, ${currentStep.instruction}`);
       vibrate(vibrationFor(currentStep.instruction));
-    } else if (remainingMeters != null && remainingMeters > 150) {
+    } else if (!inConversation && remainingMeters != null && remainingMeters > 150) {
       // Periodic reassurance: every ~200 m of progress
       const boundary = Math.floor(remainingMeters / PROGRESS_INTERVAL_METERS);
       if (lastProgressBoundary.current == null) {
@@ -248,10 +261,11 @@ export function NavigationScreen({ navigation, route: navParams }: any) {
     }
   };
 
-  const startRoute = async (place: Place) => {
+  /** Fetch a route and make it active — silent; callers do the talking. */
+  const fetchAndSetRoute = async (place: Place): Promise<WalkingRoute | null> => {
     if (!fix) {
       showToast('Waiting for a GPS signal first');
-      return;
+      return null;
     }
     setFetchingRoute(true);
     setResults([]);
@@ -263,16 +277,23 @@ export function NavigationScreen({ navigation, route: navParams }: any) {
       announcedArrival.current = false;
       warnedStepIndex.current = -1;
       lastProgressBoundary.current = null;
-      const minutes = Math.max(1, Math.round(walkingRoute.durationSeconds / 60));
-      speakText(
-        `Route found. ${formatDistance(walkingRoute.distanceMeters)}, about ${minutes} minutes. ` +
-          walkingRoute.steps[0].instruction,
-      );
+      return walkingRoute;
     } catch {
       showToast('No walking route found to that place');
+      return null;
     } finally {
       setFetchingRoute(false);
     }
+  };
+
+  const startRoute = async (place: Place) => {
+    const walkingRoute = await fetchAndSetRoute(place);
+    if (!walkingRoute) return;
+    const minutes = Math.max(1, Math.round(walkingRoute.durationSeconds / 60));
+    speakText(
+      `Route found. ${formatDistance(walkingRoute.distanceMeters)}, about ${minutes} minutes. ` +
+        walkingRoute.steps[0].instruction,
+    );
   };
 
   const endRoute = () => {
@@ -304,6 +325,47 @@ export function NavigationScreen({ navigation, route: navParams }: any) {
   };
 
   // ── Voice: "I wanna go to the coffee shop" → route starts itself ──
+  // All matches are remembered, and after every answer the mic reopens:
+  // the user can say "next one" if the first guess was wrong, name a
+  // different place, or stay silent to accept. No dead ends.
+  const lastResults = useRef<Place[]>([]);
+  const lastResultIndex = useRef(0);
+  const followUp = useRef(false);
+
+  const openFollowUp = (prompt: string) => {
+    followUp.current = true;
+    setTimeout(() => voice.listen(prompt), 400);
+  };
+
+  const routeToMatch = async (index: number, announcePrefix = '') => {
+    const place = lastResults.current[index];
+    if (!place || !fix) return;
+    lastResultIndex.current = index;
+    const shortName = place.name.split(',')[0];
+    const away = distanceBetween(fix.latitude, fix.longitude, place.latitude, place.longitude);
+    const walkingRoute = await fetchAndSetRoute(place);
+    if (!walkingRoute) {
+      openFollowUp(`I could not route to ${shortName}. Say another name, or say stop.`);
+      return;
+    }
+    const minutes = Math.max(1, Math.round(walkingRoute.durationSeconds / 60));
+    const farNote = away > 3000 ? ' That is quite far.' : '';
+    openFollowUp(
+      `${announcePrefix}Found ${shortName}, ${spokenDistance(away)} away.${farNote} ` +
+        `Starting navigation: about ${minutes} minutes. ` +
+        'If this is the wrong place, say next one, or say a new name.',
+    );
+  };
+
+  const tryNextResult = async () => {
+    const nextIndex = lastResultIndex.current + 1;
+    if (nextIndex < lastResults.current.length) {
+      await routeToMatch(nextIndex);
+    } else {
+      openFollowUp('That was the last match I found. Say a different name, or say stop.');
+    }
+  };
+
   const voiceSearchAndGo = async (spoken: string) => {
     if (!fix) {
       // GPS not locked yet — remember the wish and act when it arrives
@@ -316,12 +378,34 @@ export function NavigationScreen({ navigation, route: navParams }: any) {
       // Clean the spoken phrase into a proper place query, then prefer
       // matches within ~25 km before searching the whole world.
       const query = await normalizeDestination(spoken);
+      if (query.replace(/\s/g, '').length < 3) {
+        // The cleaner reduced it to noise ("it") — don't search garbage
+        askAgain();
+        return;
+      }
       let places = await searchPlaces(query, fix, { boundedKm: 25 });
       if (!places.length) places = await searchPlaces(query, fix);
       if (!places.length && query.toLowerCase() !== spoken.toLowerCase()) {
         places = await searchPlaces(spoken, fix, { boundedKm: 25 });
       }
       console.log('[voice] found:', places.length, places[0]?.name ?? '(none)');
+      if (!places.length) {
+        // "MMU library" unknown? Offer the nearest plain "library" instead
+        const generic = query
+          .toLowerCase()
+          .split(/\s+/)
+          .reverse()
+          .find((w) => GENERIC_PLACES.includes(w));
+        if (generic) {
+          const alternatives = await searchPlaces(generic, fix, { boundedKm: 10 });
+          console.log('[voice] generic fallback:', generic, alternatives.length);
+          if (alternatives.length) {
+            lastResults.current = alternatives;
+            await routeToMatch(0, `I could not find ${spoken} exactly. The nearest ${generic}: `);
+            return;
+          }
+        }
+      }
       if (!places.length) {
         if (!voiceRetried.current) {
           voiceRetried.current = true;
@@ -334,11 +418,8 @@ export function NavigationScreen({ navigation, route: navParams }: any) {
         }
         return;
       }
-      const nearest = places[0];
-      const shortName = nearest.name.split(',')[0];
-      const away = distanceBetween(fix.latitude, fix.longitude, nearest.latitude, nearest.longitude);
-      speakText(`Found ${shortName}, ${spokenDistance(away)} away. Starting navigation.`);
-      await startRoute(nearest);
+      lastResults.current = places;
+      await routeToMatch(0);
     } catch {
       speakText('Sorry, the search failed. Please try again.');
       showToast('Voice search failed — check your connection');
@@ -349,6 +430,24 @@ export function NavigationScreen({ navigation, route: navParams }: any) {
 
   const voice = useVoiceCommand(
     async (transcript) => {
+      // Reply inside a follow-up window after a route was chosen:
+      // "next one" switches to the other match, agreement keeps it,
+      // and anything else falls through as a normal command.
+      const wasFollowUp = followUp.current;
+      followUp.current = false;
+      if (wasFollowUp) {
+        // Rejection first ("no, the other one") — then natural agreement
+        // ("it is the right one", "yes", "perfect")
+        if (/\b(next|another|different|other|wrong)\b/i.test(transcript)) {
+          await tryNextResult();
+          return;
+        }
+        if (/\b(yes|yeah|yep|ok|okay|good|great|perfect|fine|correct|right|keep it|continue)\b/i.test(transcript)) {
+          speakText('Great. Follow my directions.');
+          return;
+        }
+      }
+
       const intent = parseIntent(transcript);
 
       // Global commands work here too — the assistant is one brain
@@ -399,7 +498,16 @@ export function NavigationScreen({ navigation, route: navParams }: any) {
       voiceRetried.current = false;
       await voiceSearchAndGo(spoken);
     },
-    { onMiss: () => askAgain() },
+    {
+      onMiss: () => {
+        // Silence during a follow-up window means "the route is fine"
+        if (followUp.current) {
+          followUp.current = false;
+          return;
+        }
+        askAgain();
+      },
+    },
   );
 
   // Heard silence or no destination — a companion asks once more, then

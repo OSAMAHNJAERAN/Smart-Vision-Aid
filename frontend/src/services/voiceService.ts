@@ -161,32 +161,37 @@ export function hasCommandPrefix(text: string): boolean {
   return COMMAND_PREFIXES.some((p) => lower.includes(p));
 }
 
-/** "stop", "cancel", "go back", "I want to leave" — the user wants out. */
+/** "stop", "cancel", "go back", "go out of…" — the user wants out. */
 export function isStopCommand(text: string): boolean {
-  return /\b(stop|cancel|exit|quit|leave|go back|never mind|end navigation|nothing)\b/i.test(text);
+  return /\b(stop|cancel|exit|quit|leave|go back|go out|get out|never mind|end navigation|nothing)\b/i.test(text);
+}
+
+/** Match feature keywords anywhere in a phrase ("the describing" → scene). */
+function featureFrom(text: string): VoiceIntent | null {
+  const contains = (words: string[]) => words.some((w) => text.includes(w));
+  if (contains(['home screen', 'main menu', 'home page', 'main screen'])) return { kind: 'home' };
+  // 'deduction' = a common speech-to-text mishearing of 'detection'
+  if (contains(['hazard', 'detect', 'detection', 'deduction', 'scan'])) return { kind: 'hazard' };
+  if (contains(['describe', 'describing', 'description', 'scene', 'around me'])) return { kind: 'scene' };
+  if (contains(['recognize', 'recognise', 'object', 'identify'])) return { kind: 'object' };
+  if (contains(['history'])) return { kind: 'history' };
+  if (contains(['navigation', 'navigate', 'directions', 'route'])) return { kind: 'navigate' };
+  return null;
 }
 
 export function parseIntent(transcript: string): VoiceIntent {
   const text = transcript.toLowerCase().replace(/[.,!?]/g, ' ').replace(/\s+/g, ' ').trim();
-  const contains = (words: string[]) => words.some((w) => text.includes(w));
 
   // A destination phrase wins: "go to the coffee shop" — unless the
-  // "destination" is actually a feature name ("take me to navigation")
+  // "destination" is actually a feature ("take me to the describing")
   if (COMMAND_PREFIXES.some((p) => text.includes(p))) {
     const destination = extractDestination(text);
-    if (destination.length > 1 && !isFeatureWord(destination)) {
-      return { kind: 'navigate', destination };
-    }
+    const feature = featureFrom(destination);
+    if (feature) return feature;
+    if (destination.length > 1) return { kind: 'navigate', destination };
   } else if (isStopCommand(text)) {
     return { kind: 'stop' };
   }
 
-  if (contains(['home screen', 'main menu', 'home page', 'main screen'])) return { kind: 'home' };
-  if (contains(['hazard', 'detect', 'detection', 'scan'])) return { kind: 'hazard' };
-  if (contains(['describe', 'scene', 'around me'])) return { kind: 'scene' };
-  if (contains(['recognize', 'recognise', 'object', 'identify'])) return { kind: 'object' };
-  if (contains(['history'])) return { kind: 'history' };
-  if (contains(['navigation', 'navigate', 'directions', 'route'])) return { kind: 'navigate' };
-
-  return { kind: 'unknown', text };
+  return featureFrom(text) ?? { kind: 'unknown', text };
 }
